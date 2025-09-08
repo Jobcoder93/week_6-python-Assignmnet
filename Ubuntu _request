@@ -1,0 +1,83 @@
+import os
+import requests
+from urllib.parse import urlparse
+import uuid
+import hashlib
+
+# Directory for saving images
+SAVE_DIR = "Fetched_Images"
+os.makedirs(SAVE_DIR, exist_ok=True)
+
+def get_file_hash(filepath):
+    """Generate a SHA256 hash for a file to detect duplicates."""
+    hash_sha = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(4096), b""):
+            hash_sha.update(chunk)
+    return hash_sha.hexdigest()
+
+def fetch_images(urls):
+    """Download multiple images while handling errors and duplicates."""
+    existing_hashes = {}
+
+    # Load existing images and store their hashes
+    for file in os.listdir(SAVE_DIR):
+        filepath = os.path.join(SAVE_DIR, file)
+        if os.path.isfile(filepath):
+            existing_hashes[get_file_hash(filepath)] = file
+
+    for url in urls:
+        url = url.strip()
+        if not url:
+            continue
+
+        try:
+            response = requests.get(url, stream=True, timeout=10)
+            response.raise_for_status()
+
+            # Check Content-Type header
+            content_type = response.headers.get("Content-Type", "")
+            if not content_type.startswith("image/"):
+                print(f"⚠️ Skipped: {url} (not an image, Content-Type={content_type})")
+                continue
+
+            # Check Content-Length header (limit 5MB for safety)
+            content_length = response.headers.get("Content-Length")
+            if content_length and int(content_length) > 5 * 1024 * 1024:
+                print(f"⚠️ Skipped: {url} (file too large)")
+                continue
+
+            # Extract filename or generate one
+            parsed_url = urlparse(url)
+            filename = os.path.basename(parsed_url.path)
+            if not filename:
+                filename = f"image_{uuid.uuid4().hex}.jpg"
+            filepath = os.path.join(SAVE_DIR, filename)
+
+            # Save image temporarily
+            with open(filepath, "wb") as f:
+                for chunk in response.iter_content(1024):
+                    f.write(chunk)
+
+            # Check for duplicates
+            file_hash = get_file_hash(filepath)
+            if file_hash in existing_hashes:
+                print(f"⚠️ Duplicate detected, skipping: {filename}")
+                os.remove(filepath)
+            else:
+                existing_hashes[file_hash] = filename
+                print(f"✅ Image saved: {filepath}")
+
+        except requests.exceptions.HTTPError as http_err:
+            print(f"❌ HTTP error: {http_err} for {url}")
+        except requests.exceptions.ConnectionError:
+            print(f"❌ Connection error for {url}")
+        except requests.exceptions.Timeout:
+            print(f"❌ Timeout while fetching {url}")
+        except Exception as e:
+            print(f"❌ Unexpected error for {url}: {e}")
+
+if __name__ == "__main__":
+    user_input = input("Enter image URLs (separated by spaces): ")
+    urls = user_input.split()
+    fetch_images(urls)
